@@ -1,0 +1,888 @@
+
+import tkinter as tk
+from tkinter import ttk
+import sounddevice as sd
+
+import soundfile as sf
+import numpy as np
+import json
+import os
+import threading
+from datetime import datetime
+
+# ==============================
+# MUSIQ - MUSIC PRACTICE STUDIO
+# ==============================
+
+BG = "#F7F5FF"
+PURPLE = "#7046D8"
+DARK_PURPLE = "#39236F"
+LIGHT_PURPLE = "#EDE6FF"
+WHITE = "#FFFFFF"
+GREY = "#777087"
+GREEN = "#269B72"
+RED = "#D94B68"
+
+RECORDINGS_FOLDER = "musiq_recordings"
+DATA_FILE = "musiq_data.json"
+
+os.makedirs(RECORDINGS_FOLDER, exist_ok=True)
+
+
+# ==============================
+# DATA
+# ==============================
+
+def load_data():
+    if os.path.exists(DATA_FILE):
+        try:
+            with open(DATA_FILE, "r") as file:
+                return json.load(file)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    return {
+        "practice": [],
+        "recordings": []
+    }
+
+
+data = load_data()
+
+
+def save_data():
+    with open(DATA_FILE, "w") as file:
+        json.dump(data, file, indent=4)
+
+
+# ==============================
+# MAIN APPLICATION
+# ==============================
+
+root = tk.Tk()
+root.title("MUSIQ | Music Studio")
+root.geometry("1100x720")
+root.minsize(900, 600)
+root.configure(bg=BG)
+
+# Audio variables
+recording = False
+audio_chunks = []
+audio_stream = None
+recording_start_time = None
+current_audio = None
+current_samplerate = None
+
+
+# ==============================
+# HELPER FUNCTIONS
+# ==============================
+
+def make_label(parent, text, size=12, color=DARK_PURPLE,
+               weight="normal", bg=WHITE):
+    return tk.Label(
+        parent,
+        text=text,
+        font=("Segoe UI", size, weight),
+        fg=color,
+        bg=bg
+    )
+
+
+def make_button(parent, text, command, color=PURPLE,
+                text_color=WHITE, width=None):
+    return tk.Button(
+        parent,
+        text=text,
+        command=command,
+        font=("Segoe UI", 10, "bold"),
+        bg=color,
+        fg=text_color,
+        activebackground=LIGHT_PURPLE,
+        activeforeground=DARK_PURPLE,
+        relief="flat",
+        bd=0,
+        cursor="hand2",
+        padx=16,
+        pady=10,
+        width=width
+    )
+
+
+def make_card(parent):
+    return tk.Frame(
+        parent,
+        bg=WHITE,
+        highlightbackground="#E8E0FA",
+        highlightthickness=1
+    )
+
+
+def clear_page():
+    for widget in content.winfo_children():
+        widget.destroy()
+
+
+def show_status(label, message, color=GREY):
+    label.config(text=message, fg=color)
+
+
+def get_total_minutes():
+    return sum(
+        int(item.get("minutes", 0))
+        for item in data["practice"]
+    )
+
+
+def get_category_minutes(category):
+    return sum(
+        int(item.get("minutes", 0))
+        for item in data["practice"]
+        if item.get("category") == category
+    )
+
+
+def refresh_dashboard():
+    total = get_total_minutes()
+    guitar = get_category_minutes("Guitar")
+    singing = get_category_minutes("Singing")
+
+    total_value.config(text=f"{total} min")
+    guitar_value.config(text=f"{guitar} min")
+    singing_value.config(text=f"{singing} min")
+    recording_value.config(text=str(len(data["recordings"])))
+
+
+# ==============================
+# AUDIO RECORDING
+# ==============================
+
+def audio_callback(indata, frames, time_info, status):
+    if recording:
+        audio_chunks.append(indata.copy())
+
+
+def start_recording():
+    global recording, audio_stream, audio_chunks
+    global recording_start_time
+
+    if recording:
+        return
+
+    audio_chunks = []
+    recording = True
+    recording_start_time = datetime.now()
+
+    try:
+        audio_stream = sd.InputStream(
+            samplerate=44100,
+            channels=1,
+            dtype="float32",
+            callback=audio_callback
+        )
+
+        audio_stream.start()
+
+        record_status.config(
+            text="● RECORDING... Speak or play your instrument!",
+            fg=RED
+        )
+
+        record_timer.config(text="Recording in progress")
+
+        start_button.config(state="disabled")
+        stop_button.config(state="normal")
+
+    except Exception as error:
+        recording = False
+        record_status.config(
+            text=f"Microphone error: {error}",
+            fg=RED
+        )
+
+
+def stop_recording():
+    global recording, audio_stream, current_audio
+    global current_samplerate
+
+    if not recording:
+        return
+
+    recording = False
+
+    try:
+        audio_stream.stop()
+        audio_stream.close()
+        audio_stream = None
+
+        if not audio_chunks:
+            record_status.config(
+                text="No audio captured. Check your microphone.",
+                fg=RED
+            )
+            start_button.config(state="normal")
+            stop_button.config(state="disabled")
+            return
+
+        current_audio = np.concatenate(audio_chunks, axis=0)
+        current_samplerate = 44100
+
+        song_name = song_entry.get().strip()
+
+        if not song_name:
+            song_name = "Untitled Recording"
+
+        safe_name = "".join(
+            char for char in song_name
+            if char.isalnum() or char in " _-"
+        ).strip()
+
+        if not safe_name:
+            safe_name = "Untitled Recording"
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{safe_name}_{timestamp}.wav"
+        filepath = os.path.join(RECORDINGS_FOLDER, filename)
+
+        sf.write(filepath, current_audio, current_samplerate)
+
+        data["recordings"].append({
+            "name": song_name,
+            "filename": filename,
+            "date": datetime.now().strftime("%d %b %Y, %I:%M %p")
+        })
+
+        save_data()
+
+        record_status.config(
+            text=f"✓ Saved: {song_name}",
+            fg=GREEN
+        )
+
+        record_timer.config(text="Recording saved successfully!")
+        start_button.config(state="normal")
+        stop_button.config(state="disabled")
+
+        refresh_dashboard()
+
+    except Exception as error:
+        record_status.config(
+            text=f"Could not save recording: {error}",
+            fg=RED
+        )
+        start_button.config(state="normal")
+        stop_button.config(state="disabled")
+
+
+def play_recording(filepath):
+    global current_audio, current_samplerate
+
+    try:
+        if not os.path.exists(filepath):
+            studio_status.config(
+                text="Recording file not found.",
+                fg=RED
+            )
+            return
+
+        sd.stop()
+
+        audio, samplerate = sf.read(filepath, dtype="float32")
+
+        current_audio = audio
+        current_samplerate = samplerate
+
+        sd.play(audio, samplerate)
+
+        studio_status.config(
+            text="▶ Playing recording...",
+            fg=GREEN
+        )
+
+    except Exception as error:
+        studio_status.config(
+            text=f"Playback error: {error}",
+            fg=RED
+        )
+
+
+def stop_playback():
+    try:
+        sd.stop()
+        studio_status.config(
+            text="Playback stopped.",
+            fg=GREY
+        )
+    except Exception:
+        pass
+
+
+# ==============================
+# PRACTICE TRACKER
+# ==============================
+
+def add_practice():
+    category = practice_category.get()
+    minutes = practice_minutes.get().strip()
+
+    if not minutes.isdigit() or int(minutes) <= 0:
+        practice_status.config(
+            text="Enter a valid number of minutes.",
+            fg=RED
+        )
+        return
+
+    session = {
+        "category": category,
+        "minutes": int(minutes),
+        "date": datetime.now().strftime("%d %b %Y, %I:%M %p")
+    }
+
+    data["practice"].append(session)
+    save_data()
+
+    practice_minutes.delete(0, tk.END)
+
+    practice_status.config(
+        text="✓ Practice session saved!",
+        fg=GREEN
+    )
+
+    refresh_dashboard()
+
+
+# ==============================
+# SIDEBAR NAVIGATION
+# ==============================
+
+def nav_button(text, command):
+    button = tk.Button(
+        sidebar,
+        text=text,
+        command=command,
+        font=("Segoe UI", 11, "bold"),
+        bg=WHITE,
+        fg=DARK_PURPLE,
+        activebackground=LIGHT_PURPLE,
+        activeforeground=PURPLE,
+        relief="flat",
+        bd=0,
+        anchor="w",
+        padx=22,
+        pady=15,
+        cursor="hand2"
+    )
+
+    button.pack(fill="x", padx=12, pady=4)
+    return button
+
+
+# ==============================
+# DASHBOARD PAGE
+# ==============================
+
+def dashboard():
+    clear_page()
+
+    make_label(
+        content, "Your creative space.", 25,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(10, 4))
+
+    make_label(
+        content, "Practice. Record. Listen. Improve.",
+        11, GREY, bg=BG
+    ).pack(anchor="w", pady=(0, 25))
+
+    cards_frame = tk.Frame(content, bg=BG)
+    cards_frame.pack(fill="x")
+
+    global total_value, guitar_value
+    global singing_value, recording_value
+
+    card_info = [
+        ("Total Practice", "0 min", PURPLE),
+        ("Guitar Practice", "0 min", "#9169E8"),
+        ("Singing Practice", "0 min", "#A58BEA"),
+        ("Recordings Saved", "0", "#6240B8")
+    ]
+
+    values = []
+
+    for title, value, color in card_info:
+        card = make_card(cards_frame)
+        card.pack(
+            side="left",
+            expand=True,
+            fill="both",
+            padx=6,
+            pady=5
+        )
+
+        make_label(
+            card, title, 10, GREY, bg=WHITE
+        ).pack(anchor="w", padx=15, pady=(18, 5))
+
+        value_label = make_label(
+            card, value, 20, color, "bold", WHITE
+        )
+        value_label.pack(anchor="w", padx=15, pady=(0, 18))
+
+        values.append(value_label)
+
+    total_value, guitar_value, singing_value, recording_value = values
+
+    refresh_dashboard()
+
+    # Studio shortcut
+    studio_card = make_card(content)
+    studio_card.pack(fill="x", pady=20)
+
+    make_label(
+        studio_card, "🎙  Recording Studio", 19,
+        DARK_PURPLE, "bold", WHITE
+    ).pack(anchor="w", padx=22, pady=(20, 5))
+
+    make_label(
+        studio_card,
+        "Capture your guitar playing, vocals and musical ideas.",
+        11, GREY, bg=WHITE
+    ).pack(anchor="w", padx=22, pady=5)
+
+    make_button(
+        studio_card,
+        "Open Recording Studio",
+        recording_page
+    ).pack(anchor="w", padx=22, pady=(12, 22))
+
+    # Recent practice
+    make_label(
+        content, "Recent Practice", 17,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(5, 10))
+
+    recent = data["practice"][-4:][::-1]
+
+    if not recent:
+        make_label(
+            content,
+            "No practice sessions yet. Start your first one!",
+            11, GREY, bg=BG
+        ).pack(anchor="w")
+    else:
+        for item in recent:
+            card = make_card(content)
+            card.pack(fill="x", pady=3)
+
+            make_label(
+                card,
+                f"{item['category']}   •   {item['minutes']} minutes",
+                11, DARK_PURPLE, "bold", WHITE
+            ).pack(anchor="w", padx=15, pady=(10, 2))
+
+            make_label(
+                card, item["date"], 9, GREY, bg=WHITE
+            ).pack(anchor="w", padx=15, pady=(0, 10))
+
+
+# ==============================
+# RECORDING STUDIO PAGE
+# ==============================
+
+def recording_page():
+    clear_page()
+
+    make_label(
+        content, "Recording Studio", 25,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(10, 5))
+
+    make_label(
+        content,
+        "Your little corner of music.",
+        11, GREY, bg=BG
+    ).pack(anchor="w", pady=(0, 20))
+
+    studio = make_card(content)
+    studio.pack(fill="x", pady=5)
+
+    make_label(
+        studio, "New Recording", 19,
+        DARK_PURPLE, "bold", WHITE
+    ).pack(pady=(25, 5))
+
+    make_label(
+        studio, "What are you recording today?",
+        10, GREY, bg=WHITE
+    ).pack(pady=5)
+
+    global song_entry, record_status, record_timer
+    global start_button, stop_button, studio_status
+
+    song_entry = tk.Entry(
+        studio,
+        font=("Segoe UI", 12),
+        bg=BG,
+        fg=DARK_PURPLE,
+        relief="flat",
+        width=35,
+        insertbackground=PURPLE
+    )
+    song_entry.pack(pady=12, ipady=10)
+
+    song_entry.insert(0, "My new song")
+
+    record_timer = make_label(
+        studio, "Ready to record", 14,
+        GREY, "bold", WHITE
+    )
+    record_timer.pack(pady=15)
+
+    record_status = make_label(
+        studio, "Make sure your microphone is connected.",
+        10, GREY, bg=WHITE
+    )
+    record_status.pack(pady=5)
+
+    buttons = tk.Frame(studio, bg=WHITE)
+    buttons.pack(pady=20)
+
+    start_button = make_button(
+        buttons, "●  Start Recording",
+        start_recording, RED
+    )
+    start_button.pack(side="left", padx=8)
+
+    stop_button = make_button(
+        buttons, "■  Stop & Save",
+        stop_recording, DARK_PURPLE
+    )
+    stop_button.pack(side="left", padx=8)
+    stop_button.config(state="disabled")
+
+    make_label(
+        studio,
+        "Your recording will be saved automatically when you stop.",
+        9, GREY, bg=WHITE
+    ).pack(pady=(0, 20))
+
+    studio_status = make_label(
+        content, "", 10, GREY, bg=BG
+    )
+    studio_status.pack(anchor="w", pady=10)
+
+    # Recent recordings
+    make_label(
+        content, "Recent Recordings", 17,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(15, 8))
+
+    recent = data["recordings"][-3:][::-1]
+
+    if not recent:
+        make_label(
+            content, "Your recordings will appear here.",
+            10, GREY, bg=BG
+        ).pack(anchor="w")
+    else:
+        for item in recent:
+            card = make_card(content)
+            card.pack(fill="x", pady=3)
+
+            make_label(
+                card, item["name"], 11,
+                DARK_PURPLE, "bold", WHITE
+            ).pack(anchor="w", padx=15, pady=(10, 2))
+
+            make_label(
+                card, item["date"], 9,
+                GREY, bg=WHITE
+            ).pack(anchor="w", padx=15, pady=(0, 10))
+
+
+# ==============================
+# MY RECORDINGS PAGE
+# ==============================
+
+def recordings_page():
+    clear_page()
+
+    make_label(
+        content, "My Recordings", 25,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(10, 5))
+
+    make_label(
+        content,
+        "All your musical ideas, saved in one place.",
+        11, GREY, bg=BG
+    ).pack(anchor="w", pady=(0, 20))
+
+    if not data["recordings"]:
+        make_label(
+            content,
+            "No recordings yet. Your first song is waiting!",
+            12, GREY, bg=BG
+        ).pack(anchor="w", pady=20)
+        return
+
+    for item in data["recordings"][::-1]:
+        card = make_card(content)
+        card.pack(fill="x", pady=6)
+
+        info = tk.Frame(card, bg=WHITE)
+        info.pack(side="left", fill="both", expand=True, padx=15, pady=12)
+
+        make_label(
+            info, item["name"], 12,
+            DARK_PURPLE, "bold", WHITE
+        ).pack(anchor="w")
+
+        make_label(
+            info, item["date"], 9,
+            GREY, bg=WHITE
+        ).pack(anchor="w", pady=3)
+
+        filepath = os.path.join(
+            RECORDINGS_FOLDER,
+            item["filename"]
+        )
+
+        make_button(
+            card, "▶ Play",
+            lambda path=filepath: play_recording(path),
+            color=LIGHT_PURPLE,
+            text_color=DARK_PURPLE
+        ).pack(side="right", padx=12, pady=12)
+
+    make_button(
+        content, "■ Stop Playback",
+        stop_playback, DARK_PURPLE
+    ).pack(anchor="w", pady=15)
+
+
+# ==============================
+# PRACTICE PAGE
+# ==============================
+
+def practice_page():
+    clear_page()
+
+    make_label(
+        content, "Practice Tracker", 25,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(10, 5))
+
+    make_label(
+        content,
+        "Every session counts. Keep making music.",
+        11, GREY, bg=BG
+    ).pack(anchor="w", pady=(0, 20))
+
+    card = make_card(content)
+    card.pack(fill="x", pady=5)
+
+    make_label(
+        card, "Log a Practice Session", 18,
+        DARK_PURPLE, "bold", WHITE
+    ).pack(anchor="w", padx=22, pady=(22, 15))
+
+    global practice_category, practice_minutes, practice_status
+
+    make_label(
+        card, "Activity", 10, GREY, bg=WHITE
+    ).pack(anchor="w", padx=22)
+
+    practice_category = ttk.Combobox(
+        card,
+        values=["Guitar", "Singing", "Music Theory"],
+        state="readonly",
+        font=("Segoe UI", 11),
+        width=30
+    )
+    practice_category.pack(anchor="w", padx=22, pady=8)
+    practice_category.set("Guitar")
+
+    make_label(
+        card, "Duration (minutes)", 10,
+        GREY, bg=WHITE
+    ).pack(anchor="w", padx=22, pady=(10, 0))
+
+    practice_minutes = tk.Entry(
+        card,
+        font=("Segoe UI", 12),
+        bg=BG,
+        fg=DARK_PURPLE,
+        relief="flat",
+        width=32
+    )
+    practice_minutes.pack(anchor="w", padx=22, pady=8, ipady=9)
+
+    make_button(
+        card, "Save Practice Session",
+        add_practice
+    ).pack(anchor="w", padx=22, pady=15)
+
+    practice_status = make_label(
+        card, "", 10, GREEN, bg=WHITE
+    )
+    practice_status.pack(anchor="w", padx=22, pady=(0, 18))
+
+    # Full history
+    make_label(
+        content, "Practice History", 17,
+        DARK_PURPLE, "bold", BG
+    ).pack(anchor="w", pady=(20, 10))
+
+    for item in data["practice"][::-1]:
+        history_card = make_card(content)
+        history_card.pack(fill="x", pady=3)
+
+        make_label(
+            history_card,
+            f"{item['category']}  •  {item['minutes']} minutes",
+            11, DARK_PURPLE, "bold", WHITE
+        ).pack(anchor="w", padx=15, pady=(10, 2))
+
+        make_label(
+            history_card, item["date"],
+            9, GREY, bg=WHITE
+        ).pack(anchor="w", padx=15, pady=(0, 10))
+
+
+# ==============================
+# APP LAYOUT
+# ==============================
+
+header = tk.Frame(root, bg=WHITE, height=75)
+header.pack(fill="x")
+header.pack_propagate(False)
+
+logo = tk.Frame(header, bg=WHITE)
+logo.pack(side="left", padx=25)
+
+logo_icon = tk.Label(
+    logo,
+    text="♫",
+    font=("Segoe UI", 23, "bold"),
+    bg=PURPLE,
+    fg=WHITE,
+    width=2,
+    height=1
+)
+logo_icon.pack(side="left", padx=(0, 10), pady=15)
+
+make_label(
+    logo, "MUSIQ", 21,
+    DARK_PURPLE, "bold", WHITE
+).pack(side="left")
+
+make_label(
+    header, "MUSIC PRACTICE STUDIO",
+    9, GREY, "bold", WHITE
+).pack(side="right", padx=25)
+
+body = tk.Frame(root, bg=BG)
+body.pack(fill="both", expand=True)
+
+# Sidebar
+sidebar = tk.Frame(body, bg=WHITE, width=220)
+sidebar.pack(side="left", fill="y")
+sidebar.pack_propagate(False)
+
+make_label(
+    sidebar, "MENU", 9,
+    GREY, "bold", WHITE
+).pack(anchor="w", padx=25, pady=(28, 15))
+
+nav_button("⌂   Dashboard", dashboard)
+nav_button("♫   Recording Studio", recording_page)
+nav_button("▣   My Recordings", recordings_page)
+nav_button("◷   Practice Tracker", practice_page)
+
+make_label(
+    sidebar,
+    "Create something\nbeautiful today. 💜",
+    10, GREY, bg=WHITE
+).pack(side="bottom", pady=25)
+
+# Main content
+main_area = tk.Frame(body, bg=BG)
+main_area.pack(side="left", fill="both", expand=True)
+
+canvas = tk.Canvas(
+    main_area,
+    bg=BG,
+    highlightthickness=0
+)
+
+scrollbar = ttk.Scrollbar(
+    main_area,
+    orient="vertical",
+    command=canvas.yview
+)
+
+content = tk.Frame(canvas, bg=BG)
+
+content_window = canvas.create_window(
+    (0, 0),
+    window=content,
+    anchor="nw"
+)
+
+
+def update_scroll_region(event=None):
+    canvas.configure(scrollregion=canvas.bbox("all"))
+
+
+def update_content_width(event):
+    canvas.itemconfigure(content_window, width=event.width)
+
+
+content.bind("<Configure>", update_scroll_region)
+canvas.bind("<Configure>", update_content_width)
+
+canvas.configure(yscrollcommand=scrollbar.set)
+
+canvas.pack(side="left", fill="both", expand=True)
+scrollbar.pack(side="right", fill="y")
+
+content.configure(padx=30, pady=25)
+
+# Mouse wheel scrolling on Windows
+def mousewheel(event):
+    canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+
+canvas.bind_all("<MouseWheel>", mousewheel)
+
+
+# ==============================
+# CLOSE APP SAFELY
+# ==============================
+
+def close_app():
+    global recording, audio_stream
+
+    if recording and audio_stream:
+        recording = False
+        try:
+            audio_stream.stop()
+            audio_stream.close()
+        except Exception:
+            pass
+
+    try:
+        sd.stop()
+    except Exception:
+        pass
+
+    root.destroy()
+
+
+root.protocol("WM_DELETE_WINDOW", close_app)
+
+# Open dashboard first
+dashboard()
+
+root.mainloop()
